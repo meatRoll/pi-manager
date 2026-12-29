@@ -555,7 +555,7 @@ export function providerDetail(provider: ProviderDefinition): string {
   ].join(' · ');
 }
 
-export function modelDetail(model: ModelDefinition): string {
+export function modelDetail(model: Pick<ModelDefinition, 'input' | 'contextWindow' | 'maxTokens' | 'reasoning'>): string {
   const input = model.input?.includes('image') ? 'text+image' : 'text';
   return [
     `${formatTokens(model.contextWindow)} ctx`,

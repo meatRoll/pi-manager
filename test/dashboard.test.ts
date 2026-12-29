@@ -216,6 +216,7 @@ test('Models tab groups providers and models into pages and keeps preset actions
   model.globalDetail = '1 provider · 1 model · default local/fast · changes apply after /reload or restart';
   model.modelPages = {
     root: [
+      { id: 'model:switch-current', label: 'Switch current session model…', detail: 'now local/fast · current session only' },
       { id: 'model:page:providers', label: 'Providers (1)…', detail: 'global models.json' },
       { id: 'model:page:models', label: 'Models (1)…', detail: 'global models.json' },
       { id: 'model:defaults', label: 'Defaults: local/fast' },
@@ -244,6 +245,7 @@ test('Models tab groups providers and models into pages and keeps preset actions
   assert.doesNotMatch(rendered, /S preset/);
   assert.doesNotMatch(rendered, /Switch preset/);
 
+  component.handleInput!('\x1b[B'); // Skip the direct current-session switch action
   component.handleInput!('\r'); // Providers page
   assert.equal(state.modelPage, 'providers');
   rendered = component.render(100).join('\n');
@@ -254,7 +256,8 @@ test('Models tab groups providers and models into pages and keeps preset actions
 
   component.handleInput!('\x1b'); // back to Models root
   assert.equal(state.modelPage, 'root');
-  component.handleInput!('\x1b[A'); // focus search from first row
+  component.handleInput!('\x1b[A'); // move to the direct current-session row
+  component.handleInput!('\x1b[A'); // focus search from the first row
   component.handleInput!('providers');
   assert.ok(component.render(100).some(line => line.includes('Providers (1)')));
   component.handleInput!('\x1b'); // clear search
@@ -287,6 +290,10 @@ test('Models tab groups providers and models into pages and keeps preset actions
     h.component().handleInput!(key);
     assert.deepEqual(await next, { kind });
   }
+  const switchModel = dashboard(h.ctx, model, { ...state, tab: 'models', modelPage: 'root', views: {} });
+  h.component().handleInput!('\r');
+  assert.deepEqual(await switchModel, { kind: 'open', id: 'model:switch-current' });
+
   const addModel = dashboard(h.ctx, model, { ...state, modelPage: 'models', views: {} });
   h.component().handleInput!('a');
   assert.deepEqual(await addModel, { kind: 'add' });

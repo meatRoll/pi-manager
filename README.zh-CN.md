@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-**v2.2.0 — 在 `/manager` 和每个选择器的任意一行按 `/` 即可聚焦搜索框。** [版本说明](CHANGELOG.md#简体中文) · [GitHub Releases](https://github.com/meatRoll/pi-manager/releases)
+**v2.3.0 — 支持切换当前会话模型，并可从斜杠命令直达管理页面。** [版本说明](CHANGELOG.md#简体中文) · [GitHub Releases](https://github.com/meatRoll/pi-manager/releases)
 
 一个**在 Pi 里面使用的扩展**，管理插件包、Skills、Extensions、提示词模板、主题、预置 Markdown 上下文，以及 Pi 的全局模型配置。
 
@@ -150,12 +150,28 @@ Space toggle · Enter preview · E edit · A add… · P publish
 - 包来源支持 `npm:name@version`、`git:github.com/owner/repo@ref`、本地路径。本地包是**外部引用**，不复制、不安装依赖、不删除其原目录。
 - 包操作和删除需确认。安装脚本仍有当前用户权限。
 
+### 斜杠命令快捷入口
+
+输入 `/manager` 和一个空格，再按 **Tab** 查看所有子命令。直接运行 `/manager` 会打开管理面板。
+
+| 命令 | 打开的界面 |
+| --- | --- |
+| `/manager model` | 当前会话的模型选择器 |
+| `/manager preset` | 暂存预设选择器，选中后进入对应的管理面板 |
+| `/manager packages` | Packages 页签 |
+| `/manager add [来源]` | 添加包向导。指定来源时直接查看包信息，确认后添加到暂存预设。 |
+| `/manager context` | Context 页签 |
+
 ### 模型与供应商（全局，不随预设发布）
 
 **Models** 分类编辑 Pi 的全局模型配置，不属于暂存预设：
 `~/.pi/agent/models.json`（或 `$PI_CODING_AGENT_DIR/models.json`）和
-`~/.pi/agent/settings.json`。它不会进入发布快照，也不会改变当前会话；执行
-**`/reload` 或重启 Pi** 后生效。
+`~/.pi/agent/settings.json`。配置修改在执行 **`/reload` 或重启 Pi** 后生效。
+
+Pi 空闲时，可以直接输入 **`/manager model`**，也可以在 Models 首页选择第一项
+**Switch current session model…**。选择后立即切换，模型会随当前会话保存。
+新会话的默认模型由 **Defaults** 控制。如果当前会话有 Scoped 范围，选择器只列出范围内的
+可用模型。没有配置范围时，列出全部可用模型。
 
 Models 首页分别提供 **Providers** 和 **Models** 入口，**Enter** 进入列表，**Esc** 返回。
 添加 provider/model 使用 **A** 快捷键，不再作为列表选项，因此列表为空时 **A** 仍可使用。

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, realpath, readFile, rm, readdir, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { CombinedAutocompleteProvider } from '@earendil-works/pi-tui';
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, RegisteredCommand, BeforeAgentStartEvent, NormalizedBuildSystemPromptOptions } from '@earendil-works/pi-coding-agent';
 
 const temp = await realpath(await mkdtemp(join(tmpdir(), 'pi-manager-extension-')));
@@ -20,14 +21,17 @@ function harness() {
   const handlers = new Map<string, (event: unknown, ctx: ExtensionContext) => unknown>();
   // Deliberately minimal host: unexpected API calls fail rather than silently
   // allowing the extension to start processes, reload, or mutate the runtime.
+  let switchedModel: unknown;
   const pi = {
     registerCommand(name: string, value: RegisteredCommand) { assert.equal(name, 'manager'); command = value; },
     on(name: string, handler: (event: unknown, ctx: ExtensionContext) => unknown) { handlers.set(name, handler); return () => {}; },
+    setModel: async (model: unknown) => { switchedModel = model; return true; },
   } as unknown as ExtensionAPI;
   const notes: string[] = [], selections: string[] = [], inputs: string[] = [], editors: string[] = [], titles: string[] = [];
   const dialogs: { title: string; options: string[] }[] = [];
   const ctx = {
     cwd: temp, hasUI: true, mode: 'rpc', isIdle: () => true,
+    model: undefined, scopedModels: [], modelRegistry: { getAvailable: () => [] },
     ui: {
       notify(message: string) { notes.push(message); },
       setStatus() {},
@@ -41,7 +45,12 @@ function harness() {
       async confirm() { return true; },
     },
   } as unknown as ExtensionCommandContext;
-  return { pi, ctx, notes, selections, inputs, editors, titles, dialogs, handlers, run: async () => { assert.ok(command); await command.handler('', ctx); } };
+  return {
+    pi, ctx, notes, selections, inputs, editors, titles, dialogs, handlers,
+    get switchedModel() { return switchedModel; },
+    get command() { assert.ok(command); return command; },
+    run: async (args = '') => { assert.ok(command); await command.handler(args, ctx); },
+  };
 }
 
 test('extension factory only registers command/events and non-UI/busy modes do not write manager files', async () => {
@@ -52,6 +61,45 @@ test('extension factory only registers command/events and non-UI/busy modes do n
   h.ctx.mode = 'rpc'; h.ctx.hasUI = true; h.ctx.isIdle = () => false; await h.run();
   assert.match(h.notes.pop()!, /Wait for/);
   assert.deepEqual(await readdir(temp), []);
+});
+
+test('/manager shows and completes the available subcommands', async () => {
+  const h = harness(); extension(h.pi);
+  const autocomplete = new CombinedAutocompleteProvider([{ ...h.command, name: 'manager' }], temp);
+  const options = { signal: new AbortController().signal };
+  const suggest = (line: string) => autocomplete.getSuggestions([line], 0, line.length, options);
+
+  const commands = ['model', 'preset', 'packages', 'add', 'context'];
+  const bare = await suggest('/manager');
+  assert.ok(bare?.items[0]?.description?.startsWith(`[${commands.join('|')}]`));
+
+  const all = await suggest('/manager ');
+  assert.deepEqual(all?.items.map(item => item.value), commands);
+  for (const command of commands) {
+    const line = `/manager ${command.slice(0, 2)}`;
+    const result = await suggest(line);
+    assert.ok(result);
+    assert.deepEqual(result.items.map(item => item.value), [command]);
+    const completed = autocomplete.applyCompletion([line], 0, line.length, result.items[0], result.prefix);
+    assert.equal(completed.lines[0].trimEnd(), `/manager ${command}`);
+  }
+  assert.equal(await suggest('/manager other'), null);
+  assert.equal(await suggest('/manager add npm:'), null);
+});
+
+test('/manager model switches the current session directly without opening the staging manager', async () => {
+  const h = harness(); extension(h.pi);
+  const model: NonNullable<ExtensionCommandContext['model']> = {
+    provider: 'local', id: 'fast', name: 'Fast', api: 'openai-completions',
+    baseUrl: 'https://example.test/v1', input: ['text'], contextWindow: 128000, maxTokens: 16384,
+    reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  };
+  Object.assign(h.ctx, { modelRegistry: { getAvailable: () => [model] } });
+  h.selections.push('local/fast');
+  await h.run('model');
+  assert.equal(h.switchedModel, model);
+  assert.ok(h.notes.some(note => note.includes('Current session now uses local/fast')));
+  assert.equal(h.titles.some(title => title.startsWith('pi-manager /')), false);
 });
 
 test('empty preset picker retains help and manager-only publication without requiring a dummy preset', async () => {
@@ -200,6 +248,62 @@ test('manager starts directly in the default preset; fallback selection never ad
   assert.ok(h.dialogs[0].options.some(label => label.includes('first-label · index.js')));
   assert.equal(await readFile(join(core.profilePath('display'), 'settings.json'), 'utf8'), settingsBefore);
   assert.equal(await readFile(join(BUNDLE_DIR, 'package.json'), 'utf8'), bundleBefore);
+});
+
+test('/manager preset, packages and context open the requested views', async () => {
+  const preset = harness(); extension(preset.pi);
+  preset.selections.push('review');
+  await preset.run('preset');
+  assert.match(preset.titles[0], /Switch preset/);
+  assert.match(preset.titles[1], /pi-manager \/ review \/ All/);
+  assert.equal((await core.getState()).defaultProfile, 'display');
+  assert.equal((await publishedBundle())?.profile, 'review');
+
+  for (const [command, tab] of [['packages', 'Packages'], ['context', 'Context']]) {
+    const h = harness(); extension(h.pi);
+    await h.run(command);
+    assert.ok(h.titles[0].startsWith(`pi-manager / display / ${tab} — staging`));
+  }
+});
+
+test('/manager add opens the package flow and requires confirmation before staging', async () => {
+  const profile = 'shortcut-add';
+  const source = join(temp, 'shortcut package');
+  await core.createProfile(profile);
+  await mkdir(source);
+  await writeFile(join(source, 'package.json'), JSON.stringify({ name: 'shortcut-fixture', pi: { extensions: ['./index.js'] } }));
+  await writeFile(join(source, 'index.js'), 'export default function() {}');
+
+  const { defaultProfile } = await core.getState();
+  await core.setDefaultProfile(profile);
+  try {
+    const prompted = harness(); extension(prompted.pi);
+    let promptedForSource = false;
+    prompted.ctx.ui.input = async title => { assert.equal(title, 'Add package'); promptedForSource = true; return undefined; };
+    await prompted.run('add');
+    assert.ok(promptedForSource);
+    assert.deepEqual(prompted.titles, []);
+
+    for (const accept of [false, true]) {
+      const h = harness(); extension(h.pi);
+      h.ctx.ui.input = async () => assert.fail('the source was supplied in the command');
+      let confirmed = false;
+      h.ctx.ui.confirm = async (title, message) => {
+        assert.equal(title, 'add package?');
+        assert.ok(message.includes(profile));
+        confirmed = true;
+        return accept;
+      };
+      await h.run('add ./shortcut package');
+      assert.match(h.titles[0], /^Package inspection/);
+      assert.ok(h.titles[0].includes(source));
+      assert.ok(confirmed);
+      assert.deepEqual((await core.getSettings(profile)).packages, accept ? [source] : []);
+    }
+    assert.equal((await publishedBundle())?.profile, 'review');
+  } finally {
+    await core.setDefaultProfile(defaultProfile);
+  }
 });
 
 test('a broken default staging preset offers a safe switch instead of making the manager unreachable', async () => {

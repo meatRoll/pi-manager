@@ -51,7 +51,10 @@ function fakeContext(steps: Step[]) {
       notify: (message: string, level?: string) => { notes.push(`${level ?? 'info'}: ${message}`); },
       setStatus: () => {},
     },
-    modelRegistry: { getModelsOfType: () => [] },
+    modelRegistry: { getModelsOfType: () => [], getAvailable: () => [] },
+    scopedModels: [],
+    model: undefined,
+    isIdle: () => true,
   } as unknown as ExtensionCommandContext;
   return { ctx, steps, titles, notes };
 }
@@ -76,7 +79,7 @@ test('model rows expose global controls and provider/model entries', async () =>
   const models = await config.readModels();
   const settings = await config.readSettings();
   assert.deepEqual(ui.buildModelRows(models, settings).map(row => row.id), [
-    'model:page:providers', 'model:page:models', 'model:defaults', 'model:enabled',
+    'model:switch-current', 'model:page:providers', 'model:page:models', 'model:defaults', 'model:enabled',
     'model:add-override', 'model:raw',
   ]);
   const pages = ui.buildModelPages(models, settings);
@@ -157,6 +160,39 @@ test('add provider and model flows edit fields, normalize defaults, and write ba
   assert.deepEqual(flash.cost, saved.cost);
   assert.equal(flash.api, undefined);
   assert.equal(flash.baseUrl, undefined);
+});
+
+test('current-session model switching uses only scoped available models and does not write defaults', async () => {
+  const current = { provider: 'opencode', id: 'fast', input: ['text'], contextWindow: 100000, maxTokens: 10000, reasoning: true };
+  const scopedTarget = { provider: 'opencode', id: 'balanced', input: ['text'], contextWindow: 100000, maxTokens: 10000, reasoning: true };
+  const outsideScope = { provider: 'opencode', id: 'other', input: ['text'], contextWindow: 100000, maxTokens: 10000, reasoning: true };
+  const h = fakeContext([{ kind: 'select', contains: 'opencode/balanced' }]);
+  Object.assign(h.ctx, {
+    model: current,
+    scopedModels: [{ model: current }, { model: scopedTarget }],
+    modelRegistry: { getAvailable: () => [current, scopedTarget, outsideScope] },
+  });
+  const select = h.ctx.ui.select;
+  h.ctx.ui.select = async (title, options) => {
+    assert.equal(options.length, 2);
+    assert.ok(options.some(option => option.includes('opencode/fast (current)')));
+    assert.ok(options.every(option => !option.includes('opencode/other')));
+    return select(title, options);
+  };
+  let switched: unknown;
+  await ui.switchCurrentSessionModelFlow(h.ctx, async model => { switched = model; return true; });
+  assert.equal(switched, scopedTarget);
+  assert.match(h.titles[0], /Switch current session model/);
+  assert.equal((await config.readSettings()).exists, false);
+  assert.ok(h.notes.some(note => note.includes('Current session now uses opencode/balanced')));
+
+  const unauthenticated = fakeContext([{ kind: 'select', contains: 'local/fast' }]);
+  Object.assign(unauthenticated.ctx, {
+    modelRegistry: { getAvailable: () => [{ ...scopedTarget, provider: 'local', id: 'fast' }] },
+    scopedModels: [],
+  });
+  await ui.switchCurrentSessionModelFlow(unauthenticated.ctx, async () => false);
+  assert.ok(unauthenticated.notes.some(note => note.includes('authentication is not configured')));
 });
 
 test('defaults and enabled models flows write settings without touching models.json', async () => {

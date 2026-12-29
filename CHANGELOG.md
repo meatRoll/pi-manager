@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.3.0 — Current-session model switching and manager slash shortcuts
+
+- **`/manager model`** opens a picker for the current session model and applies the selection immediately without changing global model defaults.
+- **`/manager preset`**, **`/manager packages`**, **`/manager context`**, and **`/manager add [source]`** open common manager workflows directly. `/manager` argument completion lists every subcommand.
+- The package includes regression coverage for command completion, direct navigation, package-source handling, scoped model selection, authentication errors, and current-session switching.
+
 ## v2.2.0 — The search box opens from any row with `/`
 
 Search was only reachable by pressing **↑** from the first row, so editing a
@@ -317,6 +323,12 @@ The first stable release of **pi-manager**, a resource manager that runs inside 
 - 82 automated tests covering the dashboard, cancellation, migration, source-aware labels, publication, package recovery, isolation, and real Pi integration without model calls.
 
 ## 简体中文
+
+### v2.3.0 — 当前会话模型切换与管理器斜杠命令快捷入口
+
+- **`/manager model`** 打开当前会话模型选择器，选择立即生效，不修改全局默认模型。
+- **`/manager preset`**、**`/manager packages`**、**`/manager context`** 和 **`/manager add [来源]`** 可直达常用管理流程；`/manager` 的参数补全会列出所有子命令。
+- 增加了命令补全、直达导航、包来源处理、范围模型筛选、认证失败和当前会话切换的回归测试。
 
 ### v2.2.0 — 任意一行按 `/` 就能聚焦搜索框
 

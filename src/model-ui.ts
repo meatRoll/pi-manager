@@ -25,6 +25,8 @@ const THINKING_UNSET = '(unset)';
 const defaultRef = (defaults: ReturnType<typeof readModelDefaults>) =>
   defaults.provider && defaults.model ? `${defaults.provider}/${defaults.model}${defaults.thinking ? ` · ${defaults.thinking}` : ''}` : '(not set)';
 
+export type CurrentSessionModelSetter = (model: NonNullable<ExtensionCommandContext['model']>) => Promise<boolean>;
+
 export function modelGlobalStatus(models: ConfigDocument<ModelsConfig>, settings: ConfigDocument<SettingsConfig>): string {
   const providers = providersOf(models.value ?? {}).length;
   const count = providersOf(models.value ?? {}).reduce((total, [, provider]) => total + (provider.models?.length ?? 0), 0);
@@ -34,12 +36,19 @@ export function modelGlobalStatus(models: ConfigDocument<ModelsConfig>, settings
   return `${status} · ${models.path} · changes apply after /reload or restart`;
 }
 
-export function buildModelRows(models: ConfigDocument<ModelsConfig>, settings: ConfigDocument<SettingsConfig>): DashboardEntry[] {
+export function buildModelRows(
+  models: ConfigDocument<ModelsConfig>, settings: ConfigDocument<SettingsConfig>,
+  currentModel?: ExtensionCommandContext['model'],
+): DashboardEntry[] {
   const defaults = readModelDefaults(settings.value ?? {});
   const providers = providersOf(models.value ?? {});
   const modelCount = providers.reduce((total, [, provider]) => total + (provider.models?.length ?? 0), 0);
   const rows: DashboardEntry[] = [];
   const invalid = Boolean(models.error);
+  rows.push({
+    id: 'model:switch-current', label: 'Switch current session model…',
+    detail: currentModel ? `now ${currentModel.provider}/${currentModel.id} · current session only` : 'current session only',
+  });
   if (!invalid) {
     rows.push({ id: 'model:page:providers', label: `Providers (${providers.length})…`, detail: 'global models.json' });
     rows.push({ id: 'model:page:models', label: `Models (${modelCount})…`, detail: 'global models.json' });
@@ -99,9 +108,10 @@ export function buildModelListRows(models: ConfigDocument<ModelsConfig>): Dashbo
 
 export function buildModelPages(
   models: ConfigDocument<ModelsConfig>, settings: ConfigDocument<SettingsConfig>,
+  currentModel?: ExtensionCommandContext['model'],
 ): Record<ModelPage, DashboardEntry[]> {
   return {
-    root: buildModelRows(models, settings),
+    root: buildModelRows(models, settings, currentModel),
     providers: buildProviderRows(models),
     models: buildModelListRows(models),
   };
@@ -1078,7 +1088,55 @@ export async function enabledFlow(ctx: ExtensionCommandContext): Promise<void> {
   }
 }
 
-export async function runModelAction(ctx: ExtensionCommandContext, id: string, kind: 'open' | 'toggle' | 'edit' | 'delete' = 'open'): Promise<void> {
+export async function switchCurrentSessionModelFlow(
+  ctx: ExtensionCommandContext, setCurrentModel?: CurrentSessionModelSetter,
+): Promise<void> {
+  if (!setCurrentModel) {
+    ctx.ui.notify('Current-session model switching is unavailable in this Pi extension host.', 'error');
+    return;
+  }
+  const ref = (model: NonNullable<ExtensionCommandContext['model']>) => `${model.provider}/${model.id}`;
+  const available = ctx.modelRegistry.getAvailable();
+  const scoped = ctx.scopedModels ?? [];
+  const availableByRef = new Map(available.map(model => [ref(model), model]));
+  const models = scoped.length
+    ? scoped.flatMap(({ model }) => {
+      const availableModel = availableByRef.get(ref(model));
+      return availableModel ? [availableModel] : [];
+    })
+    : available.sort((left, right) => ref(left).localeCompare(ref(right)));
+  if (!models.length) {
+    ctx.ui.notify(scoped.length
+      ? 'No models in the current session scope are available. Check provider authentication or update the model scope.'
+      : 'No models are available. Configure a provider in /manager or use /login.', 'warning');
+    return;
+  }
+  const current = ctx.model ? ref(ctx.model) : undefined;
+  const selected = await choose(ctx, 'Switch current session model', models.map(model => ({
+    label: `${ref(model)}${ref(model) === current ? ' (current)' : ''} · ${modelDetail(model)}`,
+    value: model,
+  })));
+  if (!selected || (ctx.model && ref(selected) === ref(ctx.model))) return;
+  if (!ctx.isIdle()) {
+    ctx.ui.notify('Wait for the current agent run to finish before switching models.', 'warning');
+    return;
+  }
+  try {
+    if (!await setCurrentModel(selected)) {
+      ctx.ui.notify(`Could not switch to ${selected.provider}/${selected.id}: authentication is not configured. Run /login for ${selected.provider}.`, 'error');
+      return;
+    }
+    ctx.ui.notify(`Current session now uses ${ref(selected)}.`, 'info');
+  } catch (error) {
+    ctx.ui.notify(`Could not switch model: ${errorMessage(error)}`, 'error');
+  }
+}
+
+export async function runModelAction(
+  ctx: ExtensionCommandContext, id: string, kind: 'open' | 'toggle' | 'edit' | 'delete' = 'open',
+  setCurrentModel?: CurrentSessionModelSetter,
+): Promise<void> {
+  if (id === 'model:switch-current') return switchCurrentSessionModelFlow(ctx, setCurrentModel);
   if (id === 'model:raw') return editModelsJsonFlow(ctx);
   if (id === 'model:defaults') return defaultsFlow(ctx);
   if (id === 'model:enabled') return enabledFlow(ctx);

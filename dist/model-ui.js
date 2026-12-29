@@ -14,12 +14,16 @@ export function modelGlobalStatus(models, settings) {
         : `${providers} provider${providers === 1 ? '' : 's'} · ${count} model${count === 1 ? '' : 's'} · default ${defaultRef(defaults)}`;
     return `${status} · ${models.path} · changes apply after /reload or restart`;
 }
-export function buildModelRows(models, settings) {
+export function buildModelRows(models, settings, currentModel) {
     const defaults = readModelDefaults(settings.value ?? {});
     const providers = providersOf(models.value ?? {});
     const modelCount = providers.reduce((total, [, provider]) => total + (provider.models?.length ?? 0), 0);
     const rows = [];
     const invalid = Boolean(models.error);
+    rows.push({
+        id: 'model:switch-current', label: 'Switch current session model…',
+        detail: currentModel ? `now ${currentModel.provider}/${currentModel.id} · current session only` : 'current session only',
+    });
     if (!invalid) {
         rows.push({ id: 'model:page:providers', label: `Providers (${providers.length})…`, detail: 'global models.json' });
         rows.push({ id: 'model:page:models', label: `Models (${modelCount})…`, detail: 'global models.json' });
@@ -77,9 +81,9 @@ export function buildModelListRows(models) {
     }
     return rows;
 }
-export function buildModelPages(models, settings) {
+export function buildModelPages(models, settings, currentModel) {
     return {
-        root: buildModelRows(models, settings),
+        root: buildModelRows(models, settings, currentModel),
         providers: buildProviderRows(models),
         models: buildModelListRows(models),
     };
@@ -1389,7 +1393,52 @@ export async function enabledFlow(ctx) {
         }
     }
 }
-export async function runModelAction(ctx, id, kind = 'open') {
+export async function switchCurrentSessionModelFlow(ctx, setCurrentModel) {
+    if (!setCurrentModel) {
+        ctx.ui.notify('Current-session model switching is unavailable in this Pi extension host.', 'error');
+        return;
+    }
+    const ref = (model) => `${model.provider}/${model.id}`;
+    const available = ctx.modelRegistry.getAvailable();
+    const scoped = ctx.scopedModels ?? [];
+    const availableByRef = new Map(available.map(model => [ref(model), model]));
+    const models = scoped.length
+        ? scoped.flatMap(({ model }) => {
+            const availableModel = availableByRef.get(ref(model));
+            return availableModel ? [availableModel] : [];
+        })
+        : available.sort((left, right) => ref(left).localeCompare(ref(right)));
+    if (!models.length) {
+        ctx.ui.notify(scoped.length
+            ? 'No models in the current session scope are available. Check provider authentication or update the model scope.'
+            : 'No models are available. Configure a provider in /manager or use /login.', 'warning');
+        return;
+    }
+    const current = ctx.model ? ref(ctx.model) : undefined;
+    const selected = await choose(ctx, 'Switch current session model', models.map(model => ({
+        label: `${ref(model)}${ref(model) === current ? ' (current)' : ''} · ${modelDetail(model)}`,
+        value: model,
+    })));
+    if (!selected || (ctx.model && ref(selected) === ref(ctx.model)))
+        return;
+    if (!ctx.isIdle()) {
+        ctx.ui.notify('Wait for the current agent run to finish before switching models.', 'warning');
+        return;
+    }
+    try {
+        if (!await setCurrentModel(selected)) {
+            ctx.ui.notify(`Could not switch to ${selected.provider}/${selected.id}: authentication is not configured. Run /login for ${selected.provider}.`, 'error');
+            return;
+        }
+        ctx.ui.notify(`Current session now uses ${ref(selected)}.`, 'info');
+    }
+    catch (error) {
+        ctx.ui.notify(`Could not switch model: ${errorMessage(error)}`, 'error');
+    }
+}
+export async function runModelAction(ctx, id, kind = 'open', setCurrentModel) {
+    if (id === 'model:switch-current')
+        return switchCurrentSessionModelFlow(ctx, setCurrentModel);
     if (id === 'model:raw')
         return editModelsJsonFlow(ctx);
     if (id === 'model:defaults')

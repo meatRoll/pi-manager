@@ -18,12 +18,9 @@ import { addModelToProviderFlow, addProviderFlow, buildModelPages, modelGlobalSt
 export function initialProfile(profiles, defaultProfile, loaded, published) {
     return [defaultProfile, loaded, published, profiles[0]?.name].find(name => name && profiles.some(profile => profile.name === name)) || undefined;
 }
-export async function openManager(ctx, loaded) {
+export async function openManager(ctx, loaded, setCurrentModel, { entry, packageSource } = {}) {
     let current;
-    let modelsDoc = await readModels();
-    let settingsDoc = await readSettings();
     const changed = () => { current = undefined; };
-    const refreshModelConfig = async () => { modelsDoc = await readModels(); settingsDoc = await readSettings(); };
     const notify = (message = 'Saved to staging. Press P to publish for next Pi start; the current session is unchanged.') => ctx.ui.notify(message, 'info');
     const guard = async (action) => {
         try {
@@ -49,7 +46,7 @@ export async function openManager(ctx, loaded) {
         });
     };
     const packageRun = async (profile, command, source) => {
-        if (!await ctx.ui.confirm(`${command} package?`, 'Third-party code and install scripts have your user permissions. Changes affect the staging profile only; publish afterward, then restart Pi.'))
+        if (!await ctx.ui.confirm(`${command} package?`, `Third-party code and install scripts have your user permissions. Changes apply to staging preset "${profile}". Publish afterward, then restart Pi.`))
             return;
         await mutate(async () => {
             const result = await working(ctx, `${command} package…`, () => packageOperation(profile, command, source, { cwd: ctx.cwd }));
@@ -122,8 +119,8 @@ export async function openManager(ctx, loaded) {
             });
         }
     };
-    const addPackage = async (profile) => {
-        const source = await ctx.ui.input('Add package', 'npm:name@version, git:host/owner/repo, or a local path');
+    const addPackage = async (profile, suppliedSource) => {
+        const source = suppliedSource ?? await ctx.ui.input('Add package', 'npm:name@version, git:host/owner/repo, or a local path');
         if (!source)
             return;
         const target = resolveSourcePath(source, ctx.cwd);
@@ -315,12 +312,21 @@ export async function openManager(ctx, loaded) {
         { id: 'delete-profile', label: 'Delete staging profile' },
         { id: 'manager-only', label: 'Use manager only on next Pi start' }, { id: 'about', label: 'About / loading instructions' },
     ];
-    const profiles = await listProfiles();
-    const publishedAtOpen = await publishedBundle();
-    let profile = initialProfile(profiles, (await getState()).defaultProfile, loaded?.profile, publishedAtOpen?.profile) || await pickProfile();
+    let profile = entry === 'preset' ? await pickProfile()
+        : initialProfile(await listProfiles(), (await getState()).defaultProfile, loaded?.profile, (await publishedBundle())?.profile)
+            || await pickProfile();
     if (!profile)
         return;
+    if (entry === 'add') {
+        await addPackage(profile, packageSource);
+        return;
+    }
+    let modelsDoc = await readModels();
+    let settingsDoc = await readSettings();
+    const refreshModelConfig = async () => { modelsDoc = await readModels(); settingsDoc = await readSettings(); };
     let state = newDashboardState();
+    if (entry === 'packages' || entry === 'context')
+        state.tab = entry;
     const inspectPublication = createPublicationInspector();
     let publicationId, status = 'checking';
     while (profile) {
@@ -339,7 +345,7 @@ export async function openManager(ctx, loaded) {
             };
         });
         const makeModel = () => {
-            const modelPages = buildModelPages(modelsDoc, settingsDoc);
+            const modelPages = buildModelPages(modelsDoc, settingsDoc, ctx.model);
             return {
                 profile: profile, loading: `loaded: ${loaded?.profile || 'manager only'} · next start: ${published?.profile || 'manager only'}`,
                 publication: status === 'checking' ? 'Checking publication in background… Current session unchanged'
@@ -427,7 +433,7 @@ export async function openManager(ctx, loaded) {
                     changed();
             }
             else if (action.id.startsWith('model:')) {
-                await runModelAction(ctx, action.id, action.kind === 'edit' ? 'edit' : 'open');
+                await runModelAction(ctx, action.id, action.kind === 'edit' ? 'edit' : 'open', setCurrentModel);
                 await refreshModelConfig();
             }
             else if (action.id.startsWith('resource:')) {

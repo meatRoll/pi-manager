@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-**v2.2.0 — `/` focuses the search box from any row, in `/manager` and every chooser.** [Release notes](CHANGELOG.md) · [GitHub Releases](https://github.com/meatRoll/pi-manager/releases)
+**v2.3.0 — switch the current session model and jump to manager sections from slash commands.** [Release notes](CHANGELOG.md) · [GitHub Releases](https://github.com/meatRoll/pi-manager/releases)
 
 A **Pi extension** for managing packages, skills, extensions, prompt templates, themes, preset Markdown context, and Pi's global model configuration **inside Pi**.
 
@@ -148,7 +148,7 @@ The footer is contextual: it lists only the keys that currently do something. `E
 - **Space** toggles the selected resource/package directly in staging. **Enter** previews a resource, or opens package actions. **E** edits an owned copy; **Del** deletes an owned copy after confirmation. External/package originals stay read-only.
 - **←→** or **Tab / Shift+Tab** changes category on the same screen. **/** searches (Enter finishes searching; Enter again opens). Each category keeps its selection and search after preview, editing, or toggling. **Esc** clears search first, then closes. Preview supports `↑↓` and `PgUp` / `PgDn`.
 - **A** adds to the current category: a resource tab offers `+ Import local copy (… )` next to `+ Add package`, and **Packages** prompts for the source directly, so adding a package never depends on guessing which tab to open. **P** publishes only after confirmation. **R** refreshes metadata after edits from another process. The terminal panel opens immediately; resource discovery and the full byte comparison run in the background. Rows become usable before that comparison finishes, and the header says **Checking publication…** until a result is known. It then marks unpublished changes or an unknown comparison instead of claiming the live session changed. Closing or switching cancels the read-only work. External local packages are references, not tracked historical copies.
-- **Models** edits Pi's **global** model configuration, not the staging preset. It has its own footer (`A add provider · R reload file`), does not publish, and applies only after `/reload` or a restart. See [Models and providers](#models-and-providers-global-not-published).
+- **Models** offers immediate session model switching and edits Pi's global model configuration. See [Models and providers](#models-and-providers-global-not-published).
 - **More** groups prompt templates, themes, preset management/default selection, package import, update-all, restore, logs, the read-only doctor report, network proxy, copy/delete, manager-only publication, and help.
 - RPC clients receive the same flat resource list with explicit category/action dialogs; terminal-only shortcuts are not required. The first list waits only for resource metadata, not the full byte comparison. Because RPC cannot patch an open dialog, a completed check appears in the next dialog.
 - Package extensions display as `package-label · src/index.ts`, so identical entry filenames are distinguishable. Git labels follow the **configured repository** (for example `meatRoll/pi-image-gen`), not a possibly inherited upstream manifest name; non-GitHub hosts stay visible. npm labels use the configured package name, including its scope. Local packages with their own Git checkout use its `origin` repository (read locally, with no network access); otherwise they use the manifest name or configured path. Parent repositories and inherited manifest repository URLs are not used. Package lists use the same labels; raw manifest names remain available in package details. Standalone filenames are unchanged. These are display labels only, not renamed files, sources, or resource IDs.
@@ -158,12 +158,30 @@ The footer is contextual: it lists only the keys that currently do something. `E
 - Package sources accept `npm:name@version`, `git:github.com/owner/repo@ref`, and local paths. Local packages remain external references: no dependency installation, copying, or deletion of their original directories.
 - Package operations and deletion ask for confirmation. Installation scripts have your user permissions.
 
+### Slash command shortcuts
+
+Type `/manager`, a space, and **Tab** to see the available subcommands. Running
+`/manager` by itself opens the dashboard.
+
+| Command | Opens |
+| --- | --- |
+| `/manager model` | Current session model picker |
+| `/manager preset` | Staging preset picker, then the selected preset's dashboard |
+| `/manager packages` | Packages tab |
+| `/manager add [source]` | Add package flow. With a source, it starts at package inspection. Confirm to add the package to staging. |
+| `/manager context` | Context tab |
+
 ### Models and providers (global, not published)
 
 The **Models** tab edits Pi's global model configuration, not the staging preset:
 `~/.pi/agent/models.json` (or `$PI_CODING_AGENT_DIR/models.json`) and
-`~/.pi/agent/settings.json`. It is never copied into a publication and does not
-change the current session. Use **`/reload` or restart Pi** to apply changes.
+`~/.pi/agent/settings.json`. Configuration edits apply after **`/reload` or a restart**.
+
+When Pi is idle, use **`/manager model`** or select **Switch current session model…**
+at the top of the Models tab. The selection takes effect immediately and is saved
+with the session. **Defaults** still controls the model for future sessions. The
+picker lists available models in the session's scope, or all available models
+when there is no scope.
 
 The tab opens with separate **Providers** and **Models** entries; **Enter** opens
 the list and **Esc** returns. Add providers and models with **A**; they are

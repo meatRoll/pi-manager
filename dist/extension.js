@@ -1,7 +1,16 @@
 import { openManager } from './pi-manager.js';
+import { switchCurrentSessionModelFlow } from './model-ui.js';
 import { publishedBundleSync } from './bundle.js';
 import { MANAGER_HOME } from './storage.js';
 import { errorMessage } from './errors.js';
+const subcommands = [
+    { value: 'model', description: 'Switch the current session model' },
+    { value: 'preset', description: 'Choose a staging preset to manage' },
+    { value: 'packages', description: 'Open the Packages tab' },
+    { value: 'add', description: 'Add a package to staging (optional source)' },
+    { value: 'context', description: 'Open the Context tab' },
+];
+const subcommandHint = subcommands.map(item => item.value).join('|');
 /** Pi extension entry point. Registration has no filesystem/process side effects.
  * The manager is installed as its own package, so it usually runs without a
  * snapshot shim: it reads the published binding once, at startup, which keeps
@@ -18,8 +27,12 @@ export default function managerExtension(pi, loaded) {
     };
     let open = false;
     pi.registerCommand('manager', {
-        description: 'Manage packages, skills, extensions, prompts, themes and context inside Pi',
-        handler: async (_args, ctx) => {
+        description: `[${subcommandHint}] Open pi-manager`,
+        getArgumentCompletions: prefix => {
+            const matches = subcommands.filter(item => item.value.startsWith(prefix.trimStart()));
+            return matches.length ? matches.map(item => ({ ...item, label: item.value })) : null;
+        },
+        handler: async (args, ctx) => {
             if (!ctx.hasUI || (ctx.mode !== 'tui' && ctx.mode !== 'rpc')) {
                 ctx.ui.notify('/manager requires Pi interactive UI (or an RPC client with dialogs).', 'warning');
                 return;
@@ -32,13 +45,26 @@ export default function managerExtension(pi, loaded) {
                 ctx.ui.notify('/manager is already open.', 'warning');
                 return;
             }
-            if (bound() && bound().managerHome !== MANAGER_HOME) {
+            const input = args.trim();
+            const [name] = input.split(/\s+/, 1);
+            const entry = subcommands.find(item => item.value === name)?.value;
+            const source = input.slice(name.length).trim();
+            if (name && (!entry || (source && entry !== 'add'))) {
+                ctx.ui.notify(`Usage: /manager [${subcommandHint}]. Only add accepts a package source.`, 'warning');
+                return;
+            }
+            const managerBundle = entry === 'model' ? undefined : bound();
+            if (managerBundle && managerBundle.managerHome !== MANAGER_HOME) {
                 ctx.ui.notify('PI_MANAGER_HOME differs from the registered package. Reinstall the manager bundle for this home.', 'error');
                 return;
             }
             open = true;
+            const setCurrentModel = model => pi.setModel(model);
             try {
-                await openManager(ctx, bound());
+                if (entry === 'model')
+                    await switchCurrentSessionModelFlow(ctx, setCurrentModel);
+                else
+                    await openManager(ctx, managerBundle, setCurrentModel, { entry, packageSource: source || undefined });
             }
             catch (error) {
                 ctx.ui.notify(errorMessage(error), 'error');

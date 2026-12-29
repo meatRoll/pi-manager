@@ -1,9 +1,19 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { openManager } from './pi-manager.js';
+import { switchCurrentSessionModelFlow } from './model-ui.js';
 import { publishedBundleSync } from './bundle.js';
 import { MANAGER_HOME } from './storage.js';
 import { errorMessage } from './errors.js';
 import type { LoadedBundle } from './bundle.js';
+
+const subcommands = [
+  { value: 'model', description: 'Switch the current session model' },
+  { value: 'preset', description: 'Choose a staging preset to manage' },
+  { value: 'packages', description: 'Open the Packages tab' },
+  { value: 'add', description: 'Add a package to staging (optional source)' },
+  { value: 'context', description: 'Open the Context tab' },
+] as const;
+const subcommandHint = subcommands.map(item => item.value).join('|');
 
 /** Pi extension entry point. Registration has no filesystem/process side effects.
  * The manager is installed as its own package, so it usually runs without a
@@ -20,19 +30,36 @@ export default function managerExtension(pi: ExtensionAPI, loaded?: LoadedBundle
   };
   let open = false;
   pi.registerCommand('manager', {
-    description: 'Manage packages, skills, extensions, prompts, themes and context inside Pi',
-    handler: async (_args, ctx) => {
+    description: `[${subcommandHint}] Open pi-manager`,
+    getArgumentCompletions: prefix => {
+      const matches = subcommands.filter(item => item.value.startsWith(prefix.trimStart()));
+      return matches.length ? matches.map(item => ({ ...item, label: item.value })) : null;
+    },
+    handler: async (args, ctx) => {
       if (!ctx.hasUI || (ctx.mode !== 'tui' && ctx.mode !== 'rpc')) {
         ctx.ui.notify('/manager requires Pi interactive UI (or an RPC client with dialogs).', 'warning');
         return;
       }
       if (!ctx.isIdle()) { ctx.ui.notify('Wait for the current agent run to finish before opening /manager.', 'warning'); return; }
       if (open) { ctx.ui.notify('/manager is already open.', 'warning'); return; }
-      if (bound() && bound()!.managerHome !== MANAGER_HOME) {
+      const input = args.trim();
+      const [name] = input.split(/\s+/, 1);
+      const entry = subcommands.find(item => item.value === name)?.value;
+      const source = input.slice(name.length).trim();
+      if (name && (!entry || (source && entry !== 'add'))) {
+        ctx.ui.notify(`Usage: /manager [${subcommandHint}]. Only add accepts a package source.`, 'warning');
+        return;
+      }
+      const managerBundle = entry === 'model' ? undefined : bound();
+      if (managerBundle && managerBundle.managerHome !== MANAGER_HOME) {
         ctx.ui.notify('PI_MANAGER_HOME differs from the registered package. Reinstall the manager bundle for this home.', 'error'); return;
       }
       open = true;
-      try { await openManager(ctx, bound()); }
+      const setCurrentModel: ExtensionAPI['setModel'] = model => pi.setModel(model);
+      try {
+        if (entry === 'model') await switchCurrentSessionModelFlow(ctx, setCurrentModel);
+        else await openManager(ctx, managerBundle, setCurrentModel, { entry, packageSource: source || undefined });
+      }
       catch (error) { ctx.ui.notify(errorMessage(error), 'error'); }
       finally { open = false; ctx.ui.setStatus('pi-manager-operation', undefined); }
     },
