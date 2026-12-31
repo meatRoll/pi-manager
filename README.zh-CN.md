@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-**v2.3.0 — 支持切换当前会话模型，并可从斜杠命令直达管理页面。** [版本说明](CHANGELOG.md#简体中文) · [GitHub Releases](https://github.com/meatRoll/pi-manager/releases)
+**v2.3.1 — `/manager model` 现可直接增减启用模型并设置默认模型。** [版本说明](CHANGELOG.md#简体中文) · [GitHub Releases](https://github.com/meatRoll/pi-manager/releases)
 
 一个**在 Pi 里面使用的扩展**，管理插件包、Skills、Extensions、提示词模板、主题、预置 Markdown 上下文，以及 Pi 的全局模型配置。
 
@@ -156,7 +156,7 @@ Space toggle · Enter preview · E edit · A add… · P publish
 
 | 命令 | 打开的界面 |
 | --- | --- |
-| `/manager model` | 当前会话的模型选择器 |
+| `/manager model` | 当前会话模型管理器：切换、增减启用模型、设置默认模型 |
 | `/manager preset` | 暂存预设选择器，选中后进入对应的管理面板 |
 | `/manager packages` | Packages 页签 |
 | `/manager add [来源]` | 添加包向导。指定来源时直接查看包信息，确认后添加到暂存预设。 |
@@ -166,12 +166,14 @@ Space toggle · Enter preview · E edit · A add… · P publish
 
 **Models** 分类编辑 Pi 的全局模型配置，不属于暂存预设：
 `~/.pi/agent/models.json`（或 `$PI_CODING_AGENT_DIR/models.json`）和
-`~/.pi/agent/settings.json`。配置修改在执行 **`/reload` 或重启 Pi** 后生效。
+`~/.pi/agent/settings.json`。配置修改在执行 **`/reload` 或重启 Pi** 后生效；`/manager model` 内的管理修改会立即刷新该选择器。
 
 Pi 空闲时，可以直接输入 **`/manager model`**，也可以在 Models 首页选择第一项
-**Switch current session model…**。选择后立即切换，模型会随当前会话保存。
-新会话的默认模型由 **Defaults** 控制。如果当前会话有 Scoped 范围，选择器只列出范围内的
-可用模型。没有配置范围时，列出全部可用模型。
+**Models & defaults…**。选择器只列出 `enabledModels` 启用的可用模型（未配置时列出当前会话范围内的全部可用模型）。
+**Enter** 立即切换当前会话模型；**A** 打开勾选列表编辑启用模型，勾选后加入 `enabledModels`，取消勾选即移除；
+**R** 移除光标所在模型，**D** 把光标所在模型设为新会话默认模型，**/** 搜索，**Esc** 返回。
+移除只修改 `enabledModels`，不删除 Provider 或模型定义；默认模型和最后一个启用模型不能移除。
+这些操作写回同一份全局 `settings.json`，选择器会立即刷新，不需要 `/reload`。Pi 自身的启动范围和模型循环仍使用会话启动时的范围，需要 `/reload` 或重启后更新。
 
 Models 首页分别提供 **Providers** 和 **Models** 入口，**Enter** 进入列表，**Esc** 返回。
 添加 provider/model 使用 **A** 快捷键，不再作为列表选项，因此列表为空时 **A** 仍可使用。
@@ -187,8 +189,8 @@ Base URL、headers 和 compatibility。列表页在任意行按 **/** 可把光�
 - API key 支持 literal、`$ENV_VAR` 和 `!command`。`!command` 会在 Pi 解析密钥时
   **在本机执行**；接受前编辑器会明确提示。仅输入你信任的命令。
 - **Defaults** 修改新会话的 `defaultProvider`、`defaultModel` 和
-  `defaultThinkingLevel`。**Enabled models** 修改 `enabledModels`，只影响启动选择和
-  模型循环；`/model` 仍会列出所有可用模型。
+  `defaultThinkingLevel`。**Enabled models** 修改 `enabledModels`，控制启动选择和
+  模型循环；与 `/manager model` 的 A/R/D 操作读写同一份设置，`/model` 仍会列出所有可用模型。
 - **Test endpoint…** 只发送 `GET {baseUrl}/models`（Anthropic 兼容供应商的 base URL 不含
   `/v1` 时使用 `/v1/models`；也可指定自定义 URL），返回模型列表；不会发送对话请求。
 - **Fetch models from endpoint…** 拉取同一列表后让你勾选要添加的模型。默认一个都不选，

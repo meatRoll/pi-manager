@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-**v2.3.0 — switch the current session model and jump to manager sections from slash commands.** [Release notes](CHANGELOG.md) · [GitHub Releases](https://github.com/meatRoll/pi-manager/releases)
+**v2.3.1 — `/manager model` now adds/removes enabled models and sets the default inline.** [Release notes](CHANGELOG.md) · [GitHub Releases](https://github.com/meatRoll/pi-manager/releases)
 
 A **Pi extension** for managing packages, skills, extensions, prompt templates, themes, preset Markdown context, and Pi's global model configuration **inside Pi**.
 
@@ -165,7 +165,7 @@ Type `/manager`, a space, and **Tab** to see the available subcommands. Running
 
 | Command | Opens |
 | --- | --- |
-| `/manager model` | Current session model picker |
+| `/manager model` | Current session model manager: switch, enable/remove models, set the default |
 | `/manager preset` | Staging preset picker, then the selected preset's dashboard |
 | `/manager packages` | Packages tab |
 | `/manager add [source]` | Add package flow. With a source, it starts at package inspection. Confirm to add the package to staging. |
@@ -175,13 +175,18 @@ Type `/manager`, a space, and **Tab** to see the available subcommands. Running
 
 The **Models** tab edits Pi's global model configuration, not the staging preset:
 `~/.pi/agent/models.json` (or `$PI_CODING_AGENT_DIR/models.json`) and
-`~/.pi/agent/settings.json`. Configuration edits apply after **`/reload` or a restart**.
+`~/.pi/agent/settings.json`. Configuration edits apply after **`/reload` or a restart**; management changes inside `/manager model` refresh that picker immediately.
 
-When Pi is idle, use **`/manager model`** or select **Switch current session model…**
-at the top of the Models tab. The selection takes effect immediately and is saved
-with the session. **Defaults** still controls the model for future sessions. The
-picker lists available models in the session's scope, or all available models
-when there is no scope.
+When Pi is idle, use **`/manager model`** or select **Models & defaults…**
+at the top of the Models tab. The picker lists available models enabled by `enabledModels`
+(or all available models in the session scope when no patterns are configured).
+**Enter** switches the current session model immediately. **A** opens a checklist that edits the
+enabled models: checking adds an entry to `enabledModels`, and unchecking removes it. **R** removes
+the highlighted model, **D** makes the highlighted model the default for new sessions, **/** searches,
+and **Esc** goes back. Removing only changes `enabledModels`; it never deletes a provider or model
+definition. The default model and the last enabled model cannot be removed. These actions write to
+the same global `settings.json` and refresh the picker immediately without `/reload`. Pi's own
+startup scope and model cycling keep the scope resolved at session start until `/reload` or a restart.
 
 The tab opens with separate **Providers** and **Models** entries; **Enter** opens
 the list and **Esc** returns. Add providers and models with **A**; they are
@@ -200,9 +205,9 @@ the first row** still works too): type to filter, **Enter** leaves the box, and
 - API keys may be literal, `$ENV_VAR`, or `!command`. A command is executed
   locally when Pi resolves the key; the editor warns before accepting one.
 - **Defaults** edits `defaultProvider`, `defaultModel`, and
-  `defaultThinkingLevel` for new sessions. **Enabled models** edits
-  `enabledModels`, which controls startup selection and model cycling;
-  `/model` still lists every available model.
+  `defaultThinkingLevel` for new sessions. **Enabled models** edits `enabledModels`,
+  which controls startup selection and model cycling. Both use the same settings as
+  the A/R/D actions in `/manager model`; `/model` still lists every available model.
 - **Test endpoint…** only sends `GET {baseUrl}/models` (Anthropic-compatible
   providers use `/v1/models` when the base URL has no `/v1`; you can also enter a
   custom URL) and reports the returned models. It does not send a chat completion.

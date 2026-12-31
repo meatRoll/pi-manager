@@ -1,5 +1,6 @@
 import type { ExtensionCommandContext } from '@earendil-works/pi-coding-agent';
-import { choose, checklist, view, working } from './pi-ui.js';
+import { actionChoose, choose, checklist, view, working } from './pi-ui.js';
+import type { PickerAction } from './pi-ui.js';
 import { clip } from './terminal.js';
 import { errorMessage } from './errors.js';
 import {
@@ -26,6 +27,84 @@ const defaultRef = (defaults: ReturnType<typeof readModelDefaults>) =>
   defaults.provider && defaults.model ? `${defaults.provider}/${defaults.model}${defaults.thinking ? ` · ${defaults.thinking}` : ''}` : '(not set)';
 
 export type CurrentSessionModelSetter = (model: NonNullable<ExtensionCommandContext['model']>) => Promise<boolean>;
+type SelectableModel = NonNullable<ExtensionCommandContext['model']>;
+const modelRef = (model: SelectableModel) => `${model.provider}/${model.id}`;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function globToRegExp(pattern: string): RegExp {
+  let source = '^';
+  for (let index = 0; index < pattern.length; index += 1) {
+    const char = pattern[index];
+    if (char === '*') {
+      source += '.*';
+      while (pattern[index + 1] === '*') index += 1;
+    } else if (char === '?') source += '.';
+    else if (char === '[') {
+      let cursor = index + 1;
+      let characterClass = '[';
+      if (pattern[cursor] === '!' || pattern[cursor] === '^') { characterClass += '^'; cursor += 1; }
+      if (pattern[cursor] === ']') { characterClass += '\\]'; cursor += 1; }
+      while (cursor < pattern.length && pattern[cursor] !== ']') {
+        characterClass += pattern[cursor] === '\\' ? '\\\\' : pattern[cursor];
+        cursor += 1;
+      }
+      if (cursor < pattern.length) { source += `${characterClass}]`; index = cursor; }
+      else source += '\\[';
+    } else if (char === '\\' && index + 1 < pattern.length) {
+      index += 1;
+      source += escapeRegExp(pattern[index]);
+    } else source += escapeRegExp(char);
+  }
+  return new RegExp(`${source}$`, 'i');
+}
+
+function modelMatchesPattern(model: SelectableModel, pattern: string): boolean {
+  const base = pattern.replace(/:(?:off|minimal|low|medium|high|xhigh|max)$/i, '') || pattern;
+  const ref = modelRef(model).toLowerCase();
+  const candidate = base.toLowerCase();
+  if (ref === candidate || model.id.toLowerCase() === candidate) return true;
+  if (!/[*?[]/.test(base)) return false;
+  const matcher = globToRegExp(base);
+  return matcher.test(modelRef(model)) || matcher.test(model.id);
+}
+
+function enabledModels(universe: readonly SelectableModel[], patterns: string[] | undefined): SelectableModel[] {
+  if (!patterns?.length) return [...universe];
+  return universe.filter(model => patterns.some(pattern => modelMatchesPattern(model, pattern)));
+}
+
+/** Resolve the models this picker may manage. A CLI/session scope still wins,
+ *  but a scope that came from enabledModels is expanded once the user edits it.
+ */
+export function modelManagerModels(
+  available: readonly SelectableModel[], scoped: ReadonlyArray<{ model: SelectableModel }>, settings: SettingsConfig,
+): SelectableModel[] {
+  const sorted = [...available].sort((left, right) => modelRef(left).localeCompare(modelRef(right)));
+  if (!scoped.length) return sorted;
+  const byRef = new Map(sorted.map(model => [modelRef(model), model]));
+  const scopedModels: SelectableModel[] = [];
+  for (const entry of scoped) {
+    const model = byRef.get(modelRef(entry.model));
+    if (model && !scopedModels.some(existing => modelRef(existing) === modelRef(model))) scopedModels.push(model);
+  }
+  const patterns = readModelDefaults(settings).enabledModels;
+  if (!patterns?.length) return scopedModels;
+  const configured = enabledModels(sorted, patterns);
+  const sameScope = configured.length === scopedModels.length
+    && configured.every(model => scopedModels.some(item => modelRef(item) === modelRef(model)));
+  return sameScope ? sorted : scopedModels;
+}
+
+function cloneSettings(settings: SettingsConfig): SettingsConfig {
+  return JSON.parse(JSON.stringify(settings)) as SettingsConfig;
+}
+
+function notifyManagedSaved(ctx: ExtensionCommandContext, label: string, result: { backup?: string }) {
+  ctx.ui.notify(`${label}.${result.backup ? ` Backup: ${result.backup}.` : ''}`, 'info');
+}
 
 export function modelGlobalStatus(models: ConfigDocument<ModelsConfig>, settings: ConfigDocument<SettingsConfig>): string {
   const providers = providersOf(models.value ?? {}).length;
@@ -46,8 +125,8 @@ export function buildModelRows(
   const rows: DashboardEntry[] = [];
   const invalid = Boolean(models.error);
   rows.push({
-    id: 'model:switch-current', label: 'Switch current session model…',
-    detail: currentModel ? `now ${currentModel.provider}/${currentModel.id} · current session only` : 'current session only',
+    id: 'model:switch-current', label: 'Models & defaults…',
+    detail: currentModel ? `now ${currentModel.provider}/${currentModel.id} · switch, enable, remove, default` : 'switch, enable, remove, default',
   });
   if (!invalid) {
     rows.push({ id: 'model:page:providers', label: `Providers (${providers.length})…`, detail: 'global models.json' });
@@ -1088,6 +1167,97 @@ export async function enabledFlow(ctx: ExtensionCommandContext): Promise<void> {
   }
 }
 
+async function refreshAfterManagedWrite(
+  ctx: ExtensionCommandContext, doc: ConfigDocument<SettingsConfig>, action: (settings: SettingsConfig) => void | Promise<void>,
+  label: string,
+): Promise<void> {
+  if (doc.error || !doc.value) {
+    ctx.ui.notify(doc.error ?? `${doc.path} is unavailable`, 'error');
+    return;
+  }
+  try {
+    const candidate = cloneSettings(doc.value);
+    await action(candidate);
+    notifyManagedSaved(ctx, label, await writeSettings(candidate, { expectedRevision: doc.revision }));
+  } catch (error) {
+    ctx.ui.notify(errorMessage(error), 'error');
+  }
+}
+
+async function addEnabledModelsFlow(
+  ctx: ExtensionCommandContext, doc: ConfigDocument<SettingsConfig>,
+  universe: readonly SelectableModel[], enabled: readonly SelectableModel[],
+): Promise<void> {
+  const selected = await checklist(ctx, 'Enabled models — select models to enable', universe.map(model => {
+    const ref = modelRef(model);
+    return {
+      label: `${ref} · ${modelDetail(model)}`, value: ref,
+      selected: enabled.some(item => modelRef(item) === ref),
+    };
+  }), 'Enter applies the selection');
+  if (selected === undefined) return;
+  if (!selected.length) {
+    ctx.ui.notify('Keep at least one enabled model.', 'warning');
+    return;
+  }
+  const selectedSet = new Set(selected);
+  if (selectedSet.size === enabled.length && enabled.every(model => selectedSet.has(modelRef(model)))) {
+    ctx.ui.notify('Enabled models unchanged.', 'info');
+    return;
+  }
+  await refreshAfterManagedWrite(ctx, doc, candidate => {
+    setEnabledPatterns(candidate, selected);
+  }, 'Enabled models saved');
+}
+
+async function removeEnabledModelFlow(
+  ctx: ExtensionCommandContext, doc: ConfigDocument<SettingsConfig>, enabled: readonly SelectableModel[], target: SelectableModel,
+): Promise<void> {
+  const ref = modelRef(target);
+  if (!enabled.some(model => modelRef(model) === ref)) {
+    ctx.ui.notify(`${ref} is not enabled.`, 'warning');
+    return;
+  }
+  if (enabled.length <= 1) {
+    ctx.ui.notify('Keep at least one enabled model.', 'warning');
+    return;
+  }
+  const defaults = readModelDefaults(doc.value ?? {});
+  if (defaults.provider && defaults.model && `${defaults.provider}/${defaults.model}` === ref) {
+    ctx.ui.notify(`Cannot remove ${ref}: it is the default model. Set another default first.`, 'warning');
+    return;
+  }
+  await refreshAfterManagedWrite(ctx, doc, candidate => {
+    setEnabledPatterns(candidate, enabled.filter(model => modelRef(model) !== ref).map(modelRef));
+  }, `Removed ${ref} from enabled models`);
+}
+
+async function setDefaultModelFlow(
+  ctx: ExtensionCommandContext, doc: ConfigDocument<SettingsConfig>, target: SelectableModel,
+): Promise<void> {
+  const ref = modelRef(target);
+  const defaults = readModelDefaults(doc.value ?? {});
+  if (defaults.provider === target.provider && defaults.model === target.id) {
+    ctx.ui.notify(`${ref} is already the default model.`, 'info');
+    return;
+  }
+  await refreshAfterManagedWrite(ctx, doc, candidate => {
+    setDefaultSelection(candidate, { provider: target.provider, model: target.id });
+  }, `Default model set to ${ref}`);
+}
+
+async function chooseManagedTarget(
+  ctx: ExtensionCommandContext, title: string, models: readonly SelectableModel[], defaultModelRef: string | undefined,
+): Promise<SelectableModel | undefined> {
+  return choose(ctx, title, models.map(model => {
+    const ref = modelRef(model);
+    return {
+      label: `${ref}${ref === defaultModelRef ? ' (default)' : ''} · ${modelDetail(model)}`,
+      value: model,
+    };
+  }));
+}
+
 export async function switchCurrentSessionModelFlow(
   ctx: ExtensionCommandContext, setCurrentModel?: CurrentSessionModelSetter,
 ): Promise<void> {
@@ -1095,40 +1265,74 @@ export async function switchCurrentSessionModelFlow(
     ctx.ui.notify('Current-session model switching is unavailable in this Pi extension host.', 'error');
     return;
   }
-  const ref = (model: NonNullable<ExtensionCommandContext['model']>) => `${model.provider}/${model.id}`;
   const available = ctx.modelRegistry.getAvailable();
   const scoped = ctx.scopedModels ?? [];
-  const availableByRef = new Map(available.map(model => [ref(model), model]));
-  const models = scoped.length
-    ? scoped.flatMap(({ model }) => {
-      const availableModel = availableByRef.get(ref(model));
-      return availableModel ? [availableModel] : [];
-    })
-    : available.sort((left, right) => ref(left).localeCompare(ref(right)));
-  if (!models.length) {
+  const initialSettings = await readSettings();
+  const universe = modelManagerModels(available, scoped, initialSettings.value ?? {});
+  if (!universe.length) {
     ctx.ui.notify(scoped.length
       ? 'No models in the current session scope are available. Check provider authentication or update the model scope.'
       : 'No models are available. Configure a provider in /manager or use /login.', 'warning');
     return;
   }
-  const current = ctx.model ? ref(ctx.model) : undefined;
-  const selected = await choose(ctx, 'Switch current session model', models.map(model => ({
-    label: `${ref(model)}${ref(model) === current ? ' (current)' : ''} · ${modelDetail(model)}`,
-    value: model,
-  })));
-  if (!selected || (ctx.model && ref(selected) === ref(ctx.model))) return;
-  if (!ctx.isIdle()) {
-    ctx.ui.notify('Wait for the current agent run to finish before switching models.', 'warning');
-    return;
-  }
-  try {
-    if (!await setCurrentModel(selected)) {
-      ctx.ui.notify(`Could not switch to ${selected.provider}/${selected.id}: authentication is not configured. Run /login for ${selected.provider}.`, 'error');
-      return;
+  let current = ctx.model ? modelRef(ctx.model) : undefined;
+  while (true) {
+    const doc = await readSettings();
+    const defaults = readModelDefaults(doc.value ?? {});
+    const enabled = enabledModels(universe, defaults.enabledModels);
+    const defaultModelRef = defaults.provider && defaults.model ? `${defaults.provider}/${defaults.model}` : undefined;
+    const title = `Models — ${enabled.length} enabled${defaultModelRef ? ` · default ${defaultModelRef}` : ''}`;
+    const choices = enabled.map(model => {
+      const ref = modelRef(model);
+      const isCurrent = ref === current;
+      const isDefault = ref === defaultModelRef;
+      return {
+        label: `${isCurrent ? '●' : ' '} ${isDefault ? '★' : ' '} ${ref}${isCurrent ? ' (current)' : ''}${isDefault ? ' (default)' : ''} · ${modelDetail(model)}`,
+        value: model,
+      };
+    });
+    const actions: PickerAction[] = [{ key: 'a', label: 'Add enabled models…' }];
+    if (enabled.length) {
+      actions.push({ key: 'r', label: 'Remove enabled model…' }, { key: 'd', label: 'Set default model…' });
     }
-    ctx.ui.notify(`Current session now uses ${ref(selected)}.`, 'info');
-  } catch (error) {
-    ctx.ui.notify(`Could not switch model: ${errorMessage(error)}`, 'error');
+    const picked = await actionChoose(ctx, title, choices, actions, {
+      emptyText: defaults.enabledModels?.length ? 'No enabled models match settings. Press A to add models.' : 'No models available.',
+    });
+    if (!picked) return;
+    if (picked.type === 'choice') {
+      const selected = picked.value;
+      const ref = modelRef(selected);
+      if (ref === current) return;
+      if (!ctx.isIdle()) {
+        ctx.ui.notify('Wait for the current agent run to finish before switching models.', 'warning');
+        return;
+      }
+      try {
+        if (!await setCurrentModel(selected)) {
+          ctx.ui.notify(`Could not switch to ${ref}: authentication is not configured. Run /login for ${selected.provider}.`, 'error');
+          return;
+        }
+        current = ref;
+        ctx.ui.notify(`Current session now uses ${ref}.`, 'info');
+        return;
+      } catch (error) {
+        ctx.ui.notify(`Could not switch model: ${errorMessage(error)}`, 'error');
+        return;
+      }
+    }
+    if (picked.key === 'a') {
+      await addEnabledModelsFlow(ctx, doc, universe, enabled);
+      continue;
+    }
+    let target = picked.value;
+    if (!target) {
+      target = await chooseManagedTarget(
+        ctx, picked.key === 'r' ? 'Remove enabled model' : 'Set default model', enabled, defaultModelRef,
+      );
+    }
+    if (!target) continue;
+    if (picked.key === 'r') await removeEnabledModelFlow(ctx, doc, enabled, target);
+    else if (picked.key === 'd') await setDefaultModelFlow(ctx, doc, target);
   }
 }
 

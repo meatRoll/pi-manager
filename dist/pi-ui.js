@@ -85,6 +85,137 @@ export async function choose(ctx, title, choices, options = {}) {
         };
     });
 }
+/** choice picker with single-key actions (add/remove/default) alongside rows. */
+export async function actionChoose(ctx, title, choices, actions, options = {}) {
+    if (ctx.mode !== 'tui') {
+        const entries = [
+            ...choices.map((choice, index) => ({
+                label: `${index + 1}. ${plain(choice.label)}`,
+                result: { type: 'choice', value: choice.value },
+            })),
+            ...actions.map(action => ({
+                label: plain(action.label),
+                result: { type: 'action', key: action.key },
+            })),
+        ];
+        if (!entries.length)
+            return undefined;
+        const selected = await ctx.ui.select(plain(title), entries.map(entry => entry.label));
+        return entries.find(entry => entry.label === selected)?.result;
+    }
+    return ctx.ui.custom((tui, theme, _keys, done) => {
+        const searchable = options.search !== false;
+        let searching = false, focused = false, finished = false;
+        let query = '', height = 8, listHeight = 0;
+        let visible = [];
+        const input = new Input();
+        const finish = (result) => {
+            if (finished)
+                return;
+            finished = true;
+            done(result);
+        };
+        const makeList = (nextQuery) => {
+            const previous = list?.getSelectedItem()?.value;
+            visible = choices
+                .map((choice, index) => ({ value: String(index), label: lineText(choice.label) }))
+                .filter(item => item.label.toLowerCase().includes(nextQuery.toLowerCase()));
+            const next = new SelectList(visible, height, {
+                selectedPrefix: text => theme.fg('accent', text), selectedText: text => theme.fg('accent', text),
+                description: text => theme.fg('muted', text), scrollInfo: text => theme.fg('dim', text), noMatch: text => theme.fg('warning', text),
+            });
+            if (previous !== undefined) {
+                const index = visible.findIndex(item => item.value === previous);
+                if (index >= 0)
+                    next.setSelectedIndex(index);
+            }
+            next.onSelect = item => finish({ type: 'choice', value: choices[Number(item.value)].value });
+            next.onCancel = () => finish(undefined);
+            list = next;
+            listHeight = height;
+        };
+        let list;
+        input.onSubmit = () => { searching = false; input.focused = false; };
+        makeList('');
+        return {
+            get focused() { return focused; },
+            set focused(value) { focused = value; input.focused = focused && searching; },
+            render(width) {
+                width = Math.max(1, width);
+                height = Math.max(1, Math.min(12, (process.stdout.rows || 24) - 12));
+                if (height !== listHeight)
+                    makeList(query);
+                const searchLine = searchable
+                    ? [...(searching ? input.render(width) : [truncateToWidth(theme.fg('muted', `Search: ${query || '( / to search )'}`), width)]), '']
+                    : [];
+                const rows = choices.length ? list.render(width) : [truncateToWidth(theme.fg('muted', options.emptyText ?? 'No items.'), width)];
+                const shortcutText = actions.map(action => `${action.key.toUpperCase()} ${action.label}`).join(' · ');
+                const footer = `↑↓ select${actions.length ? ` · ${shortcutText}` : ''}${searchable ? ' · / search' : ''} · Esc back`;
+                return [truncateToWidth(theme.fg('accent', plain(title)), width), '', ...searchLine,
+                    ...rows.map(line => truncateToWidth(line, width)), '', truncateToWidth(theme.fg('dim', footer), width)];
+            },
+            invalidate() { list.invalidate(); input.invalidate(); },
+            handleInput(data) {
+                if (finished)
+                    return;
+                const up = matchesKey(data, Key.up), down = matchesKey(data, Key.down);
+                const pageUp = matchesKey(data, Key.pageUp), pageDown = matchesKey(data, Key.pageDown);
+                if (matchesKey(data, Key.escape)) {
+                    if (searching || query) {
+                        searching = false;
+                        input.focused = false;
+                        input.setValue('');
+                        query = '';
+                        makeList('');
+                    }
+                    else
+                        finish(undefined);
+                }
+                else if (searching && matchesKey(data, Key.enter)) {
+                    searching = false;
+                    input.focused = false;
+                }
+                else if (searching && (up || down || pageUp || pageDown)) {
+                    searching = false;
+                    input.focused = false;
+                }
+                else if (searching) {
+                    input.handleInput(data);
+                    query = input.getValue();
+                    makeList(query);
+                }
+                else {
+                    const action = data.length === 1
+                        ? actions.find(item => item.key.length === 1 && item.key.toLowerCase() === data.toLowerCase())
+                        : undefined;
+                    if (action) {
+                        const item = list.getSelectedItem();
+                        const index = item ? Number(item.value) : NaN;
+                        finish({ type: 'action', key: action.key, value: Number.isInteger(index) ? choices[index]?.value : undefined });
+                    }
+                    else if (searchable && matchesKey(data, Key.slash)) {
+                        searching = true;
+                        input.focused = focused;
+                        input.setValue(query);
+                    }
+                    else if (up) {
+                        const index = visible.findIndex(item => item.value === list.getSelectedItem()?.value);
+                        if (searchable && index <= 0) {
+                            searching = true;
+                            input.focused = focused;
+                            input.setValue(query);
+                        }
+                        else
+                            list.handleInput(data);
+                    }
+                    else
+                        list.handleInput(data);
+                }
+                tui.requestRender();
+            },
+        };
+    });
+}
 const lineText = (text) => plain(text).replace(/[\r\n\t]/g, ' ');
 /** Multi-select companion to choose(). TUI uses Space/A/N; RPC falls back to
  * an explicit add-all / numbered-selection dialog because select() is single-value.

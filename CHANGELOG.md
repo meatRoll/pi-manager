@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.3.1 — Manage enabled models and defaults from `/manager model`
+
+- **`/manager model`** now lists the enabled models and supports **A** to add or remove entries in `enabledModels`, **R** to remove the highlighted model, and **D** to set the highlighted model as the default for new sessions.
+- The picker refreshes immediately after each change without `/reload`. Removing a model never deletes its provider or model definition, and the default model and last enabled model are protected from removal.
+- Added regression coverage for inline add/remove/default flows, protected removals, immediate list refresh, and keyboard actions.
+
 ## v2.3.0 — Current-session model switching and manager slash shortcuts
 
 - **`/manager model`** opens a picker for the current session model and applies the selection immediately without changing global model defaults.
@@ -323,6 +329,12 @@ The first stable release of **pi-manager**, a resource manager that runs inside 
 - 82 automated tests covering the dashboard, cancellation, migration, source-aware labels, publication, package recovery, isolation, and real Pi integration without model calls.
 
 ## 简体中文
+
+### v2.3.1 — 在 `/manager model` 中管理启用模型和默认模型
+
+- **`/manager model`** 现在列出已启用模型，并支持 **A** 增减 `enabledModels`、**R** 移除光标所在模型、**D** 将光标所在模型设为新会话默认模型。
+- 每次修改后选择器立即刷新，无需 `/reload`。移除只修改 `enabledModels`，不删除 Provider 或模型定义；默认模型和最后一个启用模型不可移除。
+- 增加了内联添加/移除/默认模型流程、受保护移除、立即刷新列表和键盘操作的回归测试。
 
 ### v2.3.0 — 当前会话模型切换与管理器斜杠命令快捷入口
 

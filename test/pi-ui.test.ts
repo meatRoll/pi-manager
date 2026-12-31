@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { ExtensionCommandContext, KeybindingsManager, Theme } from '@earendil-works/pi-coding-agent';
 import type { Component, Focusable, TUI } from '@earendil-works/pi-tui';
 import { visibleWidth } from '@earendil-works/pi-tui';
-import { checklist, choose, view } from '../src/pi-ui.js';
+import { actionChoose, checklist, choose, view } from '../src/pi-ui.js';
 
 function host() {
   let component: (Component & Partial<Focusable>) | undefined;
@@ -98,6 +98,30 @@ test('native checklist starts on the first selectable row when configured rows l
   assert.ok(row('gamma')?.includes('[x]'));
   component.handleInput!('\r');
   assert.deepEqual(await result, ['c']);
+});
+
+test('native action picker supports shortcut actions on the highlighted row and keeps search literal', async () => {
+  const first = host();
+  const action = actionChoose(first.ctx, 'Models', [
+    { label: 'alpha', value: 'a' }, { label: 'beta', value: 'b' },
+  ], [{ key: 'd', label: 'Set default' }]);
+  const component = first.component(); component.focused = true;
+  assert.ok(component.render(60).some(line => line.includes('D Set default')));
+  component.handleInput!('\x1b[B');
+  component.handleInput!('d');
+  assert.deepEqual(await action, { type: 'action', key: 'd', value: 'b' });
+
+  const second = host();
+  const searched = actionChoose(second.ctx, 'Models', [{ label: 'alpha', value: 'a' }, { label: 'beta', value: 'b' }], [
+    { key: 'a', label: 'Add' }, { key: 'r', label: 'Remove' },
+  ]);
+  const searchComponent = second.component(); searchComponent.focused = true;
+  searchComponent.handleInput!('/');
+  searchComponent.handleInput!('alpha'); // letter action shortcuts stay literal while searching
+  assert.equal(searchComponent.render(60).some(line => line.includes('beta')), false);
+  searchComponent.handleInput!('\r');
+  searchComponent.handleInput!('\r');
+  assert.deepEqual(await searched, { type: 'choice', value: 'a' });
 });
 
 test('native preview action key returns its value and renders the shortcut', async () => {

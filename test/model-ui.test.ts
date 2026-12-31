@@ -18,7 +18,7 @@ const config = await import('../src/model-config.js');
 after(() => rm(root, { recursive: true, force: true }));
 
 type Step =
-  | { kind: 'select'; contains?: string; before?: () => Promise<void> }
+  | { kind: 'select'; contains?: string; cancel?: boolean; check?: (title: string, options: string[]) => void; before?: () => Promise<void> }
   | { kind: 'input'; value?: string; before?: () => Promise<void> };
 
 function fakeContext(steps: Step[]) {
@@ -31,7 +31,9 @@ function fakeContext(steps: Step[]) {
         const step = steps.shift();
         if (!step || step.kind !== 'select') throw new Error(`Expected select: ${title}\nGot: ${JSON.stringify(step)}`);
         titles.push(title);
+        step.check?.(title, options);
         if (step.before) await step.before();
+        if (step.cancel) return undefined;
         if (step.contains) {
           const found = options.find(option => option.includes(step.contains!));
           if (!found) throw new Error(`No option matching ${step.contains}:\n${options.join('\n')}`);
@@ -174,15 +176,16 @@ test('current-session model switching uses only scoped available models and does
   });
   const select = h.ctx.ui.select;
   h.ctx.ui.select = async (title, options) => {
-    assert.equal(options.length, 2);
+    const modelOptions = options.filter(option => option.includes('opencode/'));
+    assert.equal(modelOptions.length, 2);
     assert.ok(options.some(option => option.includes('opencode/fast (current)')));
-    assert.ok(options.every(option => !option.includes('opencode/other')));
+    assert.ok(modelOptions.every(option => !option.includes('opencode/other')));
     return select(title, options);
   };
   let switched: unknown;
   await ui.switchCurrentSessionModelFlow(h.ctx, async model => { switched = model; return true; });
   assert.equal(switched, scopedTarget);
-  assert.match(h.titles[0], /Switch current session model/);
+  assert.match(h.titles[0], /^Models — 2 enabled/);
   assert.equal((await config.readSettings()).exists, false);
   assert.ok(h.notes.some(note => note.includes('Current session now uses opencode/balanced')));
 
@@ -222,6 +225,117 @@ test('defaults and enabled models flows write settings without touching models.j
   });
   assert.equal(await readFile(join(agent, 'models.json'), 'utf8'), before);
   assert.ok(enabled.notes.some(note => note.includes('/model still lists every available model')));
+});
+
+test('model manager adds/removes enabled models and sets defaults with immediate list refresh', async () => {
+  await writeFile(join(agent, 'settings.json'), '{}\n');
+  const alpha = { provider: 'local', id: 'alpha', input: ['text'], contextWindow: 100000, maxTokens: 10000, reasoning: false };
+  const beta = { provider: 'local', id: 'beta', input: ['text'], contextWindow: 100000, maxTokens: 10000, reasoning: false };
+  const gamma = { provider: 'local', id: 'gamma', input: ['text'], contextWindow: 100000, maxTokens: 10000, reasoning: false };
+  let switched: unknown;
+  const flow = fakeContext([
+    {
+      kind: 'select', contains: 'Remove enabled model',
+      check: (_title, options) => {
+        assert.ok(options.some(option => option.includes('local/alpha')));
+        assert.ok(options.some(option => option.includes('local/beta')));
+        assert.ok(options.some(option => option.includes('local/gamma')));
+      },
+    },
+    { kind: 'select', contains: 'local/beta' },
+    {
+      kind: 'select', contains: 'Add enabled models',
+      check: (title, options) => {
+        assert.match(title, /2 enabled/);
+        assert.ok(!options.some(option => option.includes('local/beta')));
+        assert.ok(options.some(option => option.includes('local/alpha')));
+        assert.ok(options.some(option => option.includes('local/gamma')));
+      },
+    },
+    { kind: 'select', contains: 'Add all new' },
+    {
+      kind: 'select', contains: 'Set default model',
+      check: (title, options) => {
+        assert.match(title, /3 enabled/);
+        assert.ok(options.some(option => option.includes('local/beta')));
+      },
+    },
+    { kind: 'select', contains: 'local/gamma' },
+    {
+      kind: 'select', cancel: true,
+      check: (title, options) => {
+        assert.match(title, /default local\/gamma/);
+        assert.ok(options.some(option => option.includes('local/gamma (default)')));
+      },
+    },
+  ]);
+  Object.assign(flow.ctx, {
+    modelRegistry: { getAvailable: () => [gamma, beta, alpha] },
+    scopedModels: [],
+  });
+  await ui.switchCurrentSessionModelFlow(flow.ctx, async model => { switched = model; return true; });
+  assert.equal(flow.steps.length, 0);
+  assert.equal(switched, undefined);
+  assert.deepEqual(JSON.parse(await readFile(join(agent, 'settings.json'), 'utf8')), {
+    defaultProvider: 'local', defaultModel: 'gamma',
+    enabledModels: ['local/alpha', 'local/beta', 'local/gamma'],
+  });
+  assert.ok(flow.notes.some(note => note.includes('Removed local/beta from enabled models')));
+  assert.ok(flow.notes.some(note => note.includes('Enabled models saved')));
+  assert.ok(flow.notes.some(note => note.includes('Default model set to local/gamma')));
+  assert.ok(flow.notes.every(note => !note.includes('/reload')));
+});
+
+test('model manager protects the default model and keeps at least one enabled model', async () => {
+  await writeFile(join(agent, 'settings.json'), JSON.stringify({
+    defaultProvider: 'local', defaultModel: 'alpha', enabledModels: ['local/alpha', 'local/beta'],
+  }) + '\n');
+  const alpha = { provider: 'local', id: 'alpha', input: ['text'], contextWindow: 100000, maxTokens: 10000, reasoning: false };
+  const beta = { provider: 'local', id: 'beta', input: ['text'], contextWindow: 100000, maxTokens: 10000, reasoning: false };
+  const host = fakeContext([
+    { kind: 'select', contains: 'Remove enabled model' },
+    { kind: 'select', contains: 'local/alpha' },
+    { kind: 'select', cancel: true },
+  ]);
+  Object.assign(host.ctx, { modelRegistry: { getAvailable: () => [alpha, beta] }, scopedModels: [] });
+  await ui.switchCurrentSessionModelFlow(host.ctx, async () => true);
+  assert.ok(host.notes.some(note => note.includes('Cannot remove local/alpha') && note.includes('default model')));
+  assert.deepEqual(JSON.parse(await readFile(join(agent, 'settings.json'), 'utf8')).enabledModels, ['local/alpha', 'local/beta']);
+
+  await writeFile(join(agent, 'settings.json'), JSON.stringify({ enabledModels: ['local/alpha'] }) + '\n');
+  const single = fakeContext([
+    { kind: 'select', contains: 'Remove enabled model' },
+    { kind: 'select', contains: 'local/alpha' },
+    { kind: 'select', cancel: true },
+  ]);
+  Object.assign(single.ctx, { modelRegistry: { getAvailable: () => [alpha, beta] }, scopedModels: [] });
+  await ui.switchCurrentSessionModelFlow(single.ctx, async () => true);
+  assert.ok(single.notes.some(note => note.includes('Keep at least one enabled model')));
+  assert.deepEqual(JSON.parse(await readFile(join(agent, 'settings.json'), 'utf8')).enabledModels, ['local/alpha']);
+});
+
+test('model manager expands a settings-derived scope when enabling models beyond the startup scope', async () => {
+  await writeFile(join(agent, 'settings.json'), JSON.stringify({ enabledModels: ['local/alpha'] }) + '\n');
+  const alpha = { provider: 'local', id: 'alpha', input: ['text'], contextWindow: 100000, maxTokens: 10000, reasoning: false };
+  const beta = { provider: 'local', id: 'beta', input: ['text'], contextWindow: 100000, maxTokens: 10000, reasoning: false };
+  const flow = fakeContext([
+    {
+      kind: 'select', contains: 'Add enabled models',
+      check: (title, options) => {
+        assert.match(title, /1 enabled/);
+        assert.ok(options.some(option => option.includes('local/alpha')));
+        assert.ok(!options.some(option => option.includes('local/beta')));
+      },
+    },
+    { kind: 'select', contains: 'Add all new' },
+    { kind: 'select', cancel: true, check: (_title, options) => assert.ok(options.some(option => option.includes('local/beta'))) },
+  ]);
+  Object.assign(flow.ctx, {
+    modelRegistry: { getAvailable: () => [alpha, beta] },
+    scopedModels: [{ model: alpha }],
+  });
+  await ui.switchCurrentSessionModelFlow(flow.ctx, async () => true);
+  assert.deepEqual(JSON.parse(await readFile(join(agent, 'settings.json'), 'utf8')).enabledModels, ['local/alpha', 'local/beta']);
 });
 
 test('a save conflict is shown and never overwrites the external file', async () => {

@@ -7,7 +7,9 @@ import { CombinedAutocompleteProvider } from '@earendil-works/pi-tui';
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, RegisteredCommand, BeforeAgentStartEvent, NormalizedBuildSystemPromptOptions } from '@earendil-works/pi-coding-agent';
 
 const temp = await realpath(await mkdtemp(join(tmpdir(), 'pi-manager-extension-')));
+const agent = join(temp, 'agent');
 process.env.PI_MANAGER_HOME = join(temp, 'manager');
+process.env.PI_CODING_AGENT_DIR = agent;
 const { default: extension } = await import('../src/extension.js');
 const core = await import('../src/core.js');
 const { inventory } = await import('../src/resources.js');
